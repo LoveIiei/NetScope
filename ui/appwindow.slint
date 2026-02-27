@@ -1,0 +1,656 @@
+import { ComboBox, LineEdit, ScrollView, ListView } from "std-widgets.slint";
+
+export struct PacketTableRow {
+    num: string,
+    time: string,
+    source: string,
+    dest: string,
+    protocol: string,
+    length: string,
+    info: string,
+}
+
+export component AppWindow inherits Window {
+    title: "NETSCOPE";
+    min-width: 1100px;
+    min-height: 700px;
+    background: #0a0e14;
+
+    // -- Properties --
+    in-out property <[string]> interface-names: [];
+    in-out property <int> selected-interface-index: -1;
+    in-out property <bool> capturing: false;
+    in-out property <string> status-text: "Ready";
+    in-out property <int> packet-count: 0;
+    in-out property <string> filter-text: "";
+    in-out property <int> displayed-count: 0;
+    in-out property <int> current-row: -1;
+
+    // Live stats
+    in-out property <int> tcp-count: 0;
+    in-out property <int> udp-count: 0;
+    in-out property <int> icmp-count: 0;
+    in-out property <int> arp-count: 0;
+    in-out property <int> pkt-rate: 0;
+
+    // BPF capture filter
+    in-out property <string> bpf-filter-text: "";
+
+    // Table data (typed rows)
+    in-out property <[PacketTableRow]> packet-rows: [];
+
+    // Detail panel
+    in-out property <bool> detail-visible: false;
+    in-out property <string> detail-ethernet: "";
+    in-out property <string> detail-network: "";
+    in-out property <string> detail-transport: "";
+    in-out property <string> detail-banner: "";
+    in-out property <string> detail-hex: "";
+
+    // -- Callbacks --
+    callback start-capture();
+    callback stop-capture();
+    callback clear-packets();
+    callback filter-changed(string);
+    callback row-selected(int);
+    callback interface-selected(int);
+    callback save-pcap();
+
+    VerticalLayout {
+        padding: 0;
+        spacing: 0;
+
+        // ═══ Top Banner Bar ═══
+        Rectangle {
+            background: #0d1117;
+            height: 48px;
+
+            HorizontalLayout {
+                padding-left: 16px;
+                padding-right: 16px;
+                alignment: space-between;
+
+                // Left: indicator + title
+                HorizontalLayout {
+                    alignment: start;
+                    spacing: 12px;
+
+                    Text {
+                        text: "◉";
+                        font-size: 18px;
+                        color: capturing ? #00ff88 : #555555;
+                        vertical-alignment: center;
+                        animate color { duration: 300ms; }
+                    }
+                    Text {
+                        text: "NETSCOPE";
+                        font-size: 18px;
+                        font-weight: 800;
+                        color: #00ff88;
+                        vertical-alignment: center;
+                        letter-spacing: 3px;
+                    }
+                }
+
+                // Right: stat chips + status + counts
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 8px;
+
+                    // TCP chip
+                    Rectangle {
+                        background: #0a1828;
+                        border-radius: 3px;
+                        width: 72px;
+                        height: 26px;
+                        Text {
+                            text: "TCP " + tcp-count;
+                            font-size: 11px;
+                            font-weight: 600;
+                            color: #4499ff;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    // UDP chip
+                    Rectangle {
+                        background: #081a10;
+                        border-radius: 3px;
+                        width: 72px;
+                        height: 26px;
+                        Text {
+                            text: "UDP " + udp-count;
+                            font-size: 11px;
+                            font-weight: 600;
+                            color: #44ddaa;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    // ICMP chip
+                    Rectangle {
+                        background: #1a1200;
+                        border-radius: 3px;
+                        width: 82px;
+                        height: 26px;
+                        Text {
+                            text: "ICMP " + icmp-count;
+                            font-size: 11px;
+                            font-weight: 600;
+                            color: #ffaa44;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    // ARP chip
+                    Rectangle {
+                        background: #160b20;
+                        border-radius: 3px;
+                        width: 72px;
+                        height: 26px;
+                        Text {
+                            text: "ARP " + arp-count;
+                            font-size: 11px;
+                            font-weight: 600;
+                            color: #dd88ff;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    // Rate chip
+                    Rectangle {
+                        background: #0c1820;
+                        border-radius: 3px;
+                        width: 82px;
+                        height: 26px;
+                        Text {
+                            text: pkt-rate + " p/s";
+                            font-size: 11px;
+                            font-weight: 600;
+                            color: #00ccaa;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    Rectangle { width: 1px; height: 26px; background: #1a2332; }
+
+                    Text {
+                        text: status-text;
+                        font-size: 12px;
+                        color: #888888;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: "PKT: " + packet-count;
+                        font-size: 12px;
+                        font-weight: 600;
+                        color: #00ccaa;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: "SHOW: " + displayed-count;
+                        font-size: 12px;
+                        font-weight: 600;
+                        color: #00ccaa;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+
+        // Separator
+        Rectangle { background: #1a2332; height: 1px; }
+
+        // ═══ Controls Bar ═══
+        Rectangle {
+            background: #0d1117;
+            height: 46px;
+
+            HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 12px;
+                spacing: 8px;
+                alignment: start;
+
+                // Interface selector
+                ComboBox {
+                    model: interface-names;
+                    current-index <=> selected-interface-index;
+                    width: 200px;
+                    selected(val) => {
+                        interface-selected(self.current-index);
+                    }
+                }
+
+                // START button
+                Rectangle {
+                    width: 80px;
+                    height: 30px;
+                    background: capturing ? #333333 : #00aa66;
+                    border-radius: 4px;
+                    opacity: capturing ? 0.5 : 1.0;
+                    Text {
+                        text: "▶ START";
+                        font-size: 11px;
+                        font-weight: 700;
+                        color: white;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    TouchArea {
+                        clicked => { if !capturing { start-capture(); } }
+                    }
+                }
+
+                // STOP button
+                Rectangle {
+                    width: 74px;
+                    height: 30px;
+                    background: capturing ? #cc3333 : #333333;
+                    border-radius: 4px;
+                    opacity: capturing ? 1.0 : 0.5;
+                    Text {
+                        text: "■ STOP";
+                        font-size: 11px;
+                        font-weight: 700;
+                        color: white;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    TouchArea {
+                        clicked => { if capturing { stop-capture(); } }
+                    }
+                }
+
+                // CLEAR button
+                Rectangle {
+                    width: 74px;
+                    height: 30px;
+                    background: #333333;
+                    border-radius: 4px;
+                    Text {
+                        text: "✕ CLEAR";
+                        font-size: 11px;
+                        font-weight: 700;
+                        color: #cccccc;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    TouchArea {
+                        clicked => { clear-packets(); }
+                    }
+                }
+
+                // SAVE button
+                Rectangle {
+                    width: 74px;
+                    height: 30px;
+                    background: #1a2a1a;
+                    border-radius: 4px;
+                    border-color: #2a4a2a;
+                    border-width: 1px;
+                    Text {
+                        text: "💾 SAVE";
+                        font-size: 11px;
+                        font-weight: 700;
+                        color: #44cc66;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    TouchArea {
+                        clicked => { save-pcap(); }
+                    }
+                }
+
+                // BPF filter
+                HorizontalLayout {
+                    spacing: 6px;
+                    alignment: start;
+                    Text {
+                        text: "BPF:";
+                        font-size: 12px;
+                        color: #888888;
+                        vertical-alignment: center;
+                    }
+                    LineEdit {
+                        text <=> bpf-filter-text;
+                        width: 180px;
+                        placeholder-text: "tcp port 443";
+                    }
+                }
+
+                // Spacer
+                Rectangle { horizontal-stretch: 1; }
+
+                // Post-capture display filter
+                HorizontalLayout {
+                    spacing: 6px;
+                    alignment: end;
+                    Text {
+                        text: "⏎ Filter:";
+                        font-size: 12px;
+                        color: #888888;
+                        vertical-alignment: center;
+                    }
+                    LineEdit {
+                        text <=> filter-text;
+                        width: 220px;
+                        placeholder-text: "tcp, 192.168, ssh...";
+                        edited(val) => { filter-changed(val); }
+                    }
+                }
+            }
+        }
+
+        // Separator
+        Rectangle { background: #1a2332; height: 1px; }
+
+        // ═══ Main Content Area ═══
+        VerticalLayout {
+            vertical-stretch: 1;
+            spacing: 0;
+
+            // ── Column Header Row ──
+            Rectangle {
+                background: #111922;
+                height: 28px;
+
+                HorizontalLayout {
+                    padding-left: 4px;
+                    padding-right: 0px;
+                    spacing: 0;
+
+                    Rectangle {
+                        width: 60px;
+                        Text { text: "#"; font-size: 11px; font-weight: 700; color: #6688aa; vertical-alignment: center; letter-spacing: 0.5px; }
+                    }
+                    Rectangle {
+                        width: 100px;
+                        Text { text: "Time"; font-size: 11px; font-weight: 700; color: #6688aa; vertical-alignment: center; letter-spacing: 0.5px; }
+                    }
+                    Rectangle {
+                        width: 170px;
+                        Text { text: "Source"; font-size: 11px; font-weight: 700; color: #6688aa; vertical-alignment: center; letter-spacing: 0.5px; }
+                    }
+                    Rectangle {
+                        width: 170px;
+                        Text { text: "Destination"; font-size: 11px; font-weight: 700; color: #6688aa; vertical-alignment: center; letter-spacing: 0.5px; }
+                    }
+                    Rectangle {
+                        width: 75px;
+                        Text { text: "Protocol"; font-size: 11px; font-weight: 700; color: #6688aa; vertical-alignment: center; letter-spacing: 0.5px; }
+                    }
+                    Rectangle {
+                        width: 65px;
+                        Text { text: "Length"; font-size: 11px; font-weight: 700; color: #6688aa; vertical-alignment: center; letter-spacing: 0.5px; }
+                    }
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        Text { text: "Info"; font-size: 11px; font-weight: 700; color: #6688aa; vertical-alignment: center; letter-spacing: 0.5px; }
+                    }
+                    // Reserve space for ListView's vertical scrollbar
+                    Rectangle { width: 15px; }
+                }
+            }
+
+            // ── Packet ListView ──
+            ListView {
+                vertical-stretch: 1;
+
+                for row[i] in packet-rows: Rectangle {
+                    height: 22px;
+                    background: i == root.current-row ? #1a3a28 :
+                                row.protocol == "TCP"    ? #081520 :
+                                row.protocol == "UDP"    ? #081810 :
+                                (row.protocol == "ICMPv4" || row.protocol == "ICMPv6") ? #1a1000 :
+                                row.protocol == "ARP"    ? #12081a :
+                                #0c0c0c;
+
+                    TouchArea {
+                        clicked => {
+                            root.current-row = i;
+                            root.row-selected(i);
+                        }
+                    }
+
+                    HorizontalLayout {
+                        padding-left: 4px;
+                        padding-right: 4px;
+                        spacing: 0;
+
+                        // #
+                        Rectangle {
+                            width: 60px;
+                            Text {
+                                text: row.num;
+                                font-size: 11px;
+                                color: #666677;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                        }
+                        // Time
+                        Rectangle {
+                            width: 100px;
+                            Text {
+                                text: row.time;
+                                font-size: 11px;
+                                color: #9999aa;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                        }
+                        // Source
+                        Rectangle {
+                            width: 170px;
+                            Text {
+                                text: row.source;
+                                font-size: 11px;
+                                color: #bbccdd;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                        }
+                        // Destination
+                        Rectangle {
+                            width: 170px;
+                            Text {
+                                text: row.dest;
+                                font-size: 11px;
+                                color: #bbccdd;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                        }
+                        // Protocol (colored by type)
+                        Rectangle {
+                            width: 75px;
+                            Text {
+                                text: row.protocol;
+                                font-size: 11px;
+                                font-weight: 600;
+                                color: row.protocol == "TCP"    ? #4499ff :
+                                       row.protocol == "UDP"    ? #44ddaa :
+                                       (row.protocol == "ICMPv4" || row.protocol == "ICMPv6") ? #ffaa44 :
+                                       row.protocol == "ARP"    ? #dd88ff :
+                                       #888888;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                        }
+                        // Length
+                        Rectangle {
+                            width: 65px;
+                            Text {
+                                text: row.length;
+                                font-size: 11px;
+                                color: #9999aa;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                        }
+                        // Info (stretches to fill)
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            Text {
+                                text: row.info;
+                                font-size: 11px;
+                                color: #dddddd;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ═══ Detail Panel ═══
+            if detail-visible: Rectangle {
+                background: #0d1117;
+                min-height: 220px;
+                max-height: 300px;
+                border-color: #1a2332;
+                border-width: 1px;
+
+                VerticalLayout {
+                    padding: 0;
+                    spacing: 0;
+
+                    // Detail header
+                    Rectangle {
+                        background: #111922;
+                        height: 28px;
+
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: 8px;
+                            alignment: space-between;
+
+                            Text {
+                                text: "PACKET DETAIL";
+                                font-size: 11px;
+                                font-weight: 700;
+                                color: #00ccaa;
+                                vertical-alignment: center;
+                                letter-spacing: 1.5px;
+                            }
+
+                            Rectangle {
+                                width: 22px;
+                                height: 22px;
+                                border-radius: 3px;
+                                background: #222222;
+                                Text {
+                                    text: "✕";
+                                    font-size: 12px;
+                                    color: #888888;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                                TouchArea {
+                                    clicked => { root.detail-visible = false; }
+                                }
+                            }
+                        }
+                    }
+
+                    ScrollView {
+                        vertical-stretch: 1;
+
+                        HorizontalLayout {
+                            padding: 10px;
+                            spacing: 16px;
+
+                            VerticalLayout {
+                                spacing: 4px;
+                                horizontal-stretch: 1;
+                                Text { text: "▸ ETHERNET"; font-size: 10px; font-weight: 700; color: #00ff88; letter-spacing: 1px; }
+                                Text { text: detail-ethernet; font-size: 11px; color: #aaaaaa; wrap: word-wrap; }
+                            }
+
+                            VerticalLayout {
+                                spacing: 4px;
+                                horizontal-stretch: 1;
+                                Text { text: "▸ NETWORK"; font-size: 10px; font-weight: 700; color: #00ff88; letter-spacing: 1px; }
+                                Text { text: detail-network; font-size: 11px; color: #aaaaaa; wrap: word-wrap; }
+                            }
+
+                            VerticalLayout {
+                                spacing: 4px;
+                                horizontal-stretch: 1;
+                                Text { text: "▸ TRANSPORT"; font-size: 10px; font-weight: 700; color: #00ff88; letter-spacing: 1px; }
+                                Text { text: detail-transport; font-size: 11px; color: #aaaaaa; wrap: word-wrap; }
+                            }
+
+                            if detail-banner != "": VerticalLayout {
+                                spacing: 4px;
+                                horizontal-stretch: 1;
+                                Text { text: "▸ SERVICE"; font-size: 10px; font-weight: 700; color: #ff8844; letter-spacing: 1px; }
+                                Text { text: detail-banner; font-size: 11px; color: #ffcc88; wrap: word-wrap; }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ═══ Hex Dump Panel ═══
+            if detail-visible && detail-hex != "": Rectangle {
+                background: #080c10;
+                min-height: 120px;
+                max-height: 180px;
+                border-color: #1a2332;
+                border-width: 1px;
+
+                VerticalLayout {
+                    padding: 0;
+                    spacing: 0;
+
+                    Rectangle {
+                        background: #111922;
+                        height: 24px;
+                        Text {
+                            text: "  HEX DUMP";
+                            font-size: 10px;
+                            font-weight: 700;
+                            color: #00ccaa;
+                            vertical-alignment: center;
+                            letter-spacing: 1.5px;
+                        }
+                    }
+
+                    ScrollView {
+                        vertical-stretch: 1;
+                        Text {
+                            text: detail-hex;
+                            font-size: 11px;
+                            color: #668866;
+                            horizontal-alignment: left;
+                        }
+                    }
+                }
+            }
+        }
+
+        // ═══ Bottom Status Bar ═══
+        Rectangle {
+            background: #0d1117;
+            height: 24px;
+
+            HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 12px;
+                Text {
+                    text: capturing ? "● Capturing..." : "○ Idle";
+                    font-size: 11px;
+                    color: capturing ? #00ff88 : #555555;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+}

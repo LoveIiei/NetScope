@@ -1,0 +1,13 @@
+[package]
+name = "netscope"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+slint = "1.15"
+pcap = "2"
+etherparse = "0.16"
+chrono = "0.4"
+
+[build-dependencies]
+slint-build = "1.15"
